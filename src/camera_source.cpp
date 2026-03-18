@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <thread>
 #include <chrono>
+#include <random>
 
 #include <opencv2/imgcodecs.hpp>
 
@@ -123,13 +124,16 @@ void CameraSource::run() {
     std::cout << "[CameraSource-" << side_str << "] Streaming "
               << files.size() << " frames\n";
 
+    std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<int> jitter(-2, 2); // ±2 ms noise
+
     for (const auto& filepath : files) {
         try {
             Frame frame = load_frame(filepath);
             on_frame_(std::move(frame));
 
-            // Small delay to simulate realistic inter-frame timing
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // Small delay to simulate realistic inter-frame timing (5 ms ± 2 ms jitter)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5 + jitter(rng)));
         } catch (const std::exception& e) {
             std::cerr << "[CameraSource-" << side_str << "] Error loading "
                       << filepath << ": " << e.what() << "\n";
