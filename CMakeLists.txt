@@ -11,6 +11,33 @@ find_package(OpenCV REQUIRED COMPONENTS core imgcodecs)
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
+# SIMD detection
+# ---------------------------------------------------------------------------
+include(CheckCXXCompilerFlag)
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    check_cxx_compiler_flag("-mavx2" COMPILER_SUPPORTS_AVX2)
+    check_cxx_compiler_flag("-msse2" COMPILER_SUPPORTS_SSE2)
+    if(COMPILER_SUPPORTS_AVX2)
+        set(SIMD_FLAGS "-mavx2")
+        set(SIMD_DEFINITION "HAVE_AVX2")
+        message(STATUS "SIMD: AVX2 enabled")
+    elseif(COMPILER_SUPPORTS_SSE2)
+        set(SIMD_FLAGS "-msse2")
+        set(SIMD_DEFINITION "HAVE_SSE2")
+        message(STATUS "SIMD: SSE2 enabled")
+    else()
+        message(STATUS "SIMD: no x86 SIMD available, using scalar")
+    endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
+    # NEON is mandatory on AArch64 — no extra compiler flags required
+    set(SIMD_DEFINITION "HAVE_NEON")
+    message(STATUS "SIMD: NEON enabled (AArch64)")
+else()
+    message(STATUS "SIMD: unsupported architecture, using scalar")
+endif()
+
+# ---------------------------------------------------------------------------
 # Main executable
 # ---------------------------------------------------------------------------
 add_executable(stereo_pipeline
@@ -31,10 +58,11 @@ target_link_libraries(stereo_pipeline PRIVATE
     Threads::Threads
 )
 
-target_compile_options(stereo_pipeline PRIVATE -Wall -Wextra -O2)
+target_compile_options(stereo_pipeline PRIVATE -Wall -Wextra -O2 ${SIMD_FLAGS})
 
 target_compile_definitions(stereo_pipeline PRIVATE
     PROJECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    ${SIMD_DEFINITION}
 )
 
 # ---------------------------------------------------------------------------
