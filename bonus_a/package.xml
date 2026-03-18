@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>stereo_publisher</name>
+  <version>1.0.0</version>
+  <description>ROS2 node that publishes synchronized, downsampled stereo image pairs.</description>
+  <maintainer email="user@example.com">Dhruv Sirohi</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>image_transport</depend>
+  <depend>opencv</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -1,0 +1,67 @@
+#pragma once
+
+#include "frame.hpp"
+#include "thread_safe_queue.hpp"
+
+#include <atomic>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <thread>
+
+// FrameSynchronizer matches left/right frame pairs whose timestamps differ by
+// at most MATCH_TOLERANCE_MS milliseconds. Frames that cannot be matched within
+// STALE_THRESHOLD_MS of the newest opposing frame are discarded.
+//
+// Thread-safety: push_frame() may be called from any thread.
+// The synchronizer runs its own internal worker thread.
+class FrameSynchronizer {
+public:
+    using PairCallback = std::function<void(MatchedPair)>;
+
+    // Maximum allowed timestamp difference (ms) between a left and right frame to form a pair.
+    static constexpr int64_t MATCH_TOLERANCE_MS = 15;
+
+    // A frame is evicted if it lags the newest frame in the opposing buffer by this many ms.
+    static constexpr int64_t STALE_THRESHOLD_MS = 500;
+
+    // `on_pair` : callback invoked (on the synchronizer's thread) for each matched pair.
+    explicit FrameSynchronizer(PairCallback on_pair);
+
+    // Called by CameraSource threads to deliver new frames into the synchronizer.
+    void push_frame(Frame frame);
+
+    // Called when a camera source has finished streaming.
+    // Once both sides have signalled, the internal queue is closed and the thread exits.
+    void signal_done(CameraSide side);
+
+    // Spawn the internal worker thread; returns immediately.
+    void start();
+
+    // Block until the worker thread exits.
+    void join();
+
+private:
+    // Worker thread: routes incoming frames into per-side buffers, then attempts matching.
+    void run();
+
+    // Scan both buffers for best-match pairs, emit them via on_pair_, then evict stale frames.
+    void try_match_and_evict();
+
+    ThreadSafeQueue<Frame> input_queue_;   // receives frames from both CameraSources
+    PairCallback           on_pair_;       // downstream pair consumer
+
+    // Per-side frame buffers; both guarded by buffer_mutex_.
+    std::deque<Frame> left_buf_;
+    std::deque<Frame> right_buf_;
+    std::mutex        buffer_mutex_;
+
+    std::thread           thread_;             // the synchronizer's worker thread
+    std::atomic<bool>     left_done_{false};   // set when the left CameraSource signals done
+    std::atomic<bool>     right_done_{false};  // set when the right CameraSource signals done
+    std::atomic<uint64_t> sequence_counter_{0}; // incremented per match; gives Aggregator its sort key
+
+    // Diagnostic counters
+    std::atomic<int> matched_count_{0};    // total pairs successfully matched
+    std::atomic<int> discarded_count_{0};  // total frames evicted as stale
+};
