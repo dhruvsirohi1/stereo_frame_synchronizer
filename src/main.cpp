@@ -2,6 +2,7 @@
 #include "camera_source.hpp"
 #include "frame_synchronizer.hpp"
 #include "processing_stage.hpp"
+#include "profiler.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -86,5 +87,6 @@ int main(int argc, char** argv) {
     aggregator.join();
 
     std::cout << "\n=== Pipeline complete ===\n";
+    Profiler::instance().print_summary();
     return 0;
 }

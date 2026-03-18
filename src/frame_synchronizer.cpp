@@ -1,4 +1,5 @@
 #include "frame_synchronizer.hpp"
+#include "profiler.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -43,6 +44,11 @@ void FrameSynchronizer::signal_done(CameraSide side) {
 void FrameSynchronizer::run() {
     Frame frame;
     while (input_queue_.pop(frame)) {
+        Profiler& prof = Profiler::instance();
+        if (prof.enabled()) {
+            frame.arrive_us = Profiler::now_us();
+            prof.record_sync_frame(input_queue_.size());
+        }
         {
             std::lock_guard<std::mutex> lock(buffer_mutex_);
             if (frame.side == CameraSide::LEFT)
@@ -96,6 +102,15 @@ void FrameSynchronizer::try_match_and_evict() {
                           << "  left=" << pair.left.timestamp_ms
                           << "  right=" << pair.right.timestamp_ms
                           << "  diff=" << best_diff << " ms\n";
+
+                Profiler& prof = Profiler::instance();
+                if (prof.enabled()) {
+                    const int64_t now = Profiler::now_us();
+                    const int64_t oldest_arrive = std::min(pair.left.arrive_us,
+                                                           pair.right.arrive_us);
+                    prof.record_match(oldest_arrive, now,
+                                      left_buf_.size(), right_buf_.size());
+                }
 
                 on_pair_(std::move(pair));
                 ++matched_count_;

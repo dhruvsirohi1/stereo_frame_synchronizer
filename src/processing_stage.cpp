@@ -1,4 +1,5 @@
 #include "processing_stage.hpp"
+#include "profiler.hpp"
 
 #include <algorithm>
 #include <future>
@@ -105,6 +106,12 @@ std::vector<uint8_t> ProcessingStage::parallel_downsample(
 void ProcessingStage::worker_run() {
     MatchedPair pair;
     while (input_queue_.pop(pair)) {
+        Profiler& prof = Profiler::instance();
+        const size_t  queue_depth = input_queue_.size();
+        const int64_t proc_start  = prof.enabled() ? Profiler::now_us() : 0;
+        if (prof.enabled())
+            pair.process_start_us = proc_start;
+
         const int src_w = pair.left.width;
         const int src_h = pair.left.height;
         const int out_w = src_w / 2; // output dimensions after 2× downsampling
@@ -127,6 +134,9 @@ void ProcessingStage::worker_run() {
         std::cout << "[ProcessingStage] Downsampled pair #" << pair.sequence_id
                   << "  " << src_w << "x" << src_h
                   << " -> " << out_w << "x" << out_h << "\n";
+
+        if (prof.enabled())
+            prof.record_processing(queue_depth, Profiler::now_us() - proc_start);
 
         on_output_(std::move(pair));
     }

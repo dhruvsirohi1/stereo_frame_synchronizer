@@ -15,6 +15,10 @@ struct Frame {
     int        height{0};                  // image height in pixels
     std::vector<uint8_t> data;             // grayscale pixels, row-major
     std::string          filename;         // original filename (no directory path)
+
+    // Profiling: wall-clock µs when this frame was dequeued by FrameSynchronizer.
+    // Populated only when STEREO_PROFILE=1; zero otherwise.
+    int64_t arrive_us{0};
 };
 
 // A synchronised left/right pair ready for processing.
@@ -25,4 +29,8 @@ struct MatchedPair {
 
     // Convenience accessor: pair timestamp is defined by the left frame.
     int64_t timestamp() const { return left.timestamp_ms; }
+
+    // Profiling: wall-clock µs when this pair entered the ProcessingStage worker.
+    // Populated only when STEREO_PROFILE=1; zero otherwise.
+    int64_t process_start_us{0};
 };
