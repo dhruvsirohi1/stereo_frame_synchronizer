@@ -3,6 +3,7 @@
 #include "frame.hpp"
 #include "thread_safe_queue.hpp"
 
+#include <limits>
 #include <map>
 #include <string>
 #include <thread>
@@ -49,4 +50,7 @@ private:
     uint64_t                        next_expected_{0}; // next sequence_id to flush
 
     int written_count_{0};  // total stereo pairs written to disk
+
+    // Monotonicity guard: last left-frame timestamp successfully written.
+    int64_t last_written_ts_{std::numeric_limits<int64_t>::min()};
 };

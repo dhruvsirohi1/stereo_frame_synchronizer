@@ -2,9 +2,16 @@
 #include "profiler.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <future>
 #include <iostream>
 #include <mutex>
+
+static bool verbose_logging() {
+    static bool v = (std::getenv("STEREO_VERBOSE") != nullptr &&
+                     std::string(std::getenv("STEREO_VERBOSE")) == "1");
+    return v;
+}
 
 // ---------------------------------------------------------------------------
 // SIMD headers — included only when the corresponding feature is compiled in
@@ -352,9 +359,11 @@ void ProcessingStage::worker_run() {
         pair.left.width   = out_w;  pair.left.height  = out_h;
         pair.right.width  = out_w;  pair.right.height = out_h;
 
-        std::cout << "[ProcessingStage] Downsampled pair #" << pair.sequence_id
-                  << "  " << src_w << "x" << src_h
-                  << " -> " << out_w << "x" << out_h << "\n";
+        if (verbose_logging()) {
+            std::cout << "[ProcessingStage] Downsampled pair #" << pair.sequence_id
+                      << "  " << src_w << "x" << src_h
+                      << " -> " << out_w << "x" << out_h << "\n";
+        }
 
         if (prof.enabled())
             prof.record_processing(qdepth, Profiler::now_us() - t_start);

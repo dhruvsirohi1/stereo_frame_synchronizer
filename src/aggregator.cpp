@@ -64,6 +64,16 @@ std::string Aggregator::make_output_filename(int64_t ts_left, int64_t ts_right,
 
 // Write the left and right downsampled images of `pair` to output_dir_.
 void Aggregator::write_pair(const MatchedPair& pair) {
+    // Monotonicity guard: output must be in strict chronological order.
+    const int64_t ts = pair.timestamp();
+    if (ts <= last_written_ts_) {
+        std::cerr << "[Aggregator] MONOTONICITY VIOLATION: pair #" << pair.sequence_id
+                  << " timestamp=" << ts
+                  << " is not greater than last written timestamp=" << last_written_ts_ << "\n";
+        throw std::runtime_error("[Aggregator] output is not in strict chronological order");
+    }
+    last_written_ts_ = ts;
+
     // Inner lambda writes one frame; captures pair timestamps for filename construction.
     auto write_image = [&](const Frame& frame) {
         std::string fname = make_output_filename(

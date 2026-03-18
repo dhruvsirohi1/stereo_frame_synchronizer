@@ -2,7 +2,15 @@
 #include "profiler.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
+
+// Verbose per-match/eviction logging enabled only when STEREO_VERBOSE=1.
+static bool verbose_logging() {
+    static bool v = (std::getenv("STEREO_VERBOSE") != nullptr &&
+                     std::string(std::getenv("STEREO_VERBOSE")) == "1");
+    return v;
+}
 
 // ---------------------------------------------------------------------------
 // Construction / lifecycle
@@ -98,10 +106,12 @@ void FrameSynchronizer::try_match_and_evict() {
                 pair.right       = std::move(*best_rit);
                 pair.sequence_id = sequence_counter_++;
 
-                std::cout << "[FrameSynchronizer] Match #" << pair.sequence_id
-                          << "  left=" << pair.left.timestamp_ms
-                          << "  right=" << pair.right.timestamp_ms
-                          << "  diff=" << best_diff << " ms\n";
+                if (verbose_logging()) {
+                    std::cout << "[FrameSynchronizer] Match #" << pair.sequence_id
+                              << "  left=" << pair.left.timestamp_ms
+                              << "  right=" << pair.right.timestamp_ms
+                              << "  diff=" << best_diff << " ms\n";
+                }
 
                 Profiler& prof = Profiler::instance();
                 if (prof.enabled()) {
@@ -141,9 +151,11 @@ void FrameSynchronizer::try_match_and_evict() {
             [&](const Frame& f) {
                 bool stale = (max_other_ts - f.timestamp_ms) > STALE_THRESHOLD_MS;
                 if (stale) {
-                    std::cerr << "[FrameSynchronizer] Discarding stale frame  ts="
-                              << f.timestamp_ms << "  side="
-                              << (f.side == CameraSide::LEFT ? "left" : "right") << "\n";
+                    if (verbose_logging()) {
+                        std::cerr << "[FrameSynchronizer] Discarding stale frame  ts="
+                                  << f.timestamp_ms << "  side="
+                                  << (f.side == CameraSide::LEFT ? "left" : "right") << "\n";
+                    }
                     ++discarded_count_;
                 }
                 return stale;
