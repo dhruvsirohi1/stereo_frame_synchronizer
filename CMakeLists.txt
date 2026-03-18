@@ -33,6 +33,10 @@ target_link_libraries(stereo_pipeline PRIVATE
 
 target_compile_options(stereo_pipeline PRIVATE -Wall -Wextra -O2)
 
+target_compile_definitions(stereo_pipeline PRIVATE
+    PROJECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+
 # ---------------------------------------------------------------------------
 # Tests (optional, built only if gtest is available)
 # ---------------------------------------------------------------------------

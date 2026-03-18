@@ -3,9 +3,12 @@
 #include "frame_synchronizer.hpp"
 #include "processing_stage.hpp"
 
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <thread>
+
+namespace fs = std::filesystem;
 
 // ---------------------------------------------------------------------------
 // Usage:  stereo_pipeline <input_dir> <output_dir> [num_workers] [strip_count]
@@ -20,8 +23,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const std::string input_dir  = argv[1];  // directory containing raw left/right PNGs
-    const std::string output_dir = argv[2];  // directory where matched output PNGs are written
+    const fs::path base = PROJECT_SOURCE_DIR;
+    const std::string input_dir  = fs::path(argv[1]).is_absolute()
+                                       ? argv[1]
+                                       : (base / argv[1]).string();
+    const std::string output_dir = fs::path(argv[2]).is_absolute()
+                                       ? argv[2]
+                                       : (base / argv[2]).string();
     const int num_workers  = (argc > 3) ? std::stoi(argv[3]) : 4; // ProcessingStage thread pool size
     const int strip_count  = (argc > 4) ? std::stoi(argv[4]) : 4; // row-strips per image for parallel downsampling
 
