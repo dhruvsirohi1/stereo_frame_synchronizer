@@ -1,6 +1,5 @@
 #include "camera_source.hpp"
 
-#include <algorithm>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -56,13 +55,6 @@ static std::map<std::string, std::string> parse_kv(const std::string& stem) {
     return kv;
 }
 
-// Extract the UTC millisecond timestamp from a filename (strips the extension first).
-static int64_t extract_timestamp(const std::string& filename) {
-    auto kv = parse_kv(filename.substr(0, filename.rfind('.')));
-    auto it = kv.find("utc");
-    return (it != kv.end()) ? std::stoll(it->second) : 0;
-}
-
 // ---------------------------------------------------------------------------
 // Frame loading
 // ---------------------------------------------------------------------------
@@ -101,7 +93,9 @@ Frame CameraSource::load_frame(const fs::path& filepath) {
 // Thread entry point
 // ---------------------------------------------------------------------------
 
-// Streaming thread: discover → sort → load → deliver frames, then signal done.
+// Streaming thread: discover → load → deliver frames, then signal done.
+// Files are delivered in filesystem iteration order (not pre-sorted by timestamp).
+// The FrameSynchronizer's SortedRingBuffer handles out-of-order arrival.
 void CameraSource::run() {
     const std::string side_str = (side_ == CameraSide::LEFT) ? "left" : "right";
 
@@ -115,14 +109,8 @@ void CameraSource::run() {
         }
     }
 
-    // Sort by timestamp parsed from filename
-    std::sort(files.begin(), files.end(), [](const fs::path& a, const fs::path& b) {
-        return extract_timestamp(a.filename().string()) <
-               extract_timestamp(b.filename().string());
-    });
-
     std::cout << "[CameraSource-" << side_str << "] Streaming "
-              << files.size() << " frames\n";
+              << files.size() << " frames (unsorted — SortedRingBuffer handles ordering)\n";
 
     std::mt19937 rng(std::random_device{}());
     std::uniform_int_distribution<int> jitter(-2, 2); // ±2 ms noise

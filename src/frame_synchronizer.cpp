@@ -57,15 +57,18 @@ void FrameSynchronizer::run() {
         }
         {
             std::lock_guard<std::mutex> lock(buffer_mutex_);
+            // insert() maintains sorted order and returns true if the buffer was full
+            // and the oldest frame had to be evicted to make room.
+            bool forced;
             if (frame.side == CameraSide::LEFT)
-                left_buf_.push_back(std::move(frame));
+                forced = left_buf_.insert(std::move(frame));
             else
-                right_buf_.push_back(std::move(frame));
+                forced = right_buf_.insert(std::move(frame));
+            if (forced) ++discarded_count_;
         }
-        try_match_and_evict();
     }
 
-    // Final pass after all sources are done
+    // Final pass: all frames have been buffered — match and evict in timestamp order.
     try_match_and_evict();
 
     std::cout << "[FrameSynchronizer] Done — matched: " << matched_count_
@@ -76,91 +79,85 @@ void FrameSynchronizer::run() {
 // Matching + eviction logic
 // ---------------------------------------------------------------------------
 
-// Scan both buffers for pairs, emit them, then remove stale unmatched frames.
+// Attempt to match and evict using SortedRingBuffer operations.
+//
+// Called once after all frames have been buffered (deferred matching).
+// Each iteration:
+//   1. Evict unmatchable frames: if the opposing buffer's oldest frame is
+//      already beyond the candidate's match window (oldest_opposing > oldest +
+//      MATCH_TOLERANCE_MS) then no future right frame can ever match this left
+//      frame, so discard it.  This is safe to do only in the final pass when
+//      the full frame population is present — during streaming we defer to avoid
+//      premature eviction caused by out-of-order filesystem delivery.
+//   2. Match: try to pair the oldest left frame with the nearest right frame
+//      within MATCH_TOLERANCE_MS.  find_and_remove_nearest walks the sorted
+//      chain and exits early once ts > target + tolerance.
+//   3. Repeat until both buffers are empty or no match/eviction occurs.
 void FrameSynchronizer::try_match_and_evict() {
     std::lock_guard<std::mutex> lock(buffer_mutex_);
 
-    // Repeat until no new matches can be found in a single pass
-    bool found_match = true;
-    while (found_match) {
-        found_match = false;
+    for (;;) {
+        if (left_buf_.empty() || right_buf_.empty()) break;
 
-        for (auto lit = left_buf_.begin(); lit != left_buf_.end(); ) {
-            // Find the closest right frame within tolerance; prefer smallest diff
-            int64_t   best_diff = MATCH_TOLERANCE_MS + 1; // sentinel: "no valid match yet"
-            auto      best_rit  = right_buf_.end();        // iterator to the best candidate
-
-            for (auto rit = right_buf_.begin(); rit != right_buf_.end(); ++rit) {
-                int64_t diff = std::abs(lit->timestamp_ms - rit->timestamp_ms);
-                if (diff <= MATCH_TOLERANCE_MS && diff < best_diff) {
-                    best_diff = diff;
-                    best_rit  = rit;
-                }
-            }
-
-            if (best_rit != right_buf_.end()) {
-                MatchedPair pair;
-                pair.left        = std::move(*lit);
-                pair.right       = std::move(*best_rit);
-                pair.sequence_id = sequence_counter_++;
-
-                if (verbose_logging()) {
-                    std::cout << "[FrameSynchronizer] Match #" << pair.sequence_id
-                              << "  left=" << pair.left.timestamp_ms
-                              << "  right=" << pair.right.timestamp_ms
-                              << "  diff=" << best_diff << " ms\n";
-                }
-
-                Profiler& prof = Profiler::instance();
-                if (prof.enabled()) {
-                    const int64_t now = Profiler::now_us();
-                    const int64_t oldest_arrive = std::min(pair.left.arrive_us,
-                                                           pair.right.arrive_us);
-                    prof.record_match(oldest_arrive, now,
-                                      left_buf_.size(), right_buf_.size());
-                }
-
-                on_pair_(std::move(pair));
-                ++matched_count_;
-
-                lit = left_buf_.erase(lit);
-                right_buf_.erase(best_rit);
-                found_match = true;
-            } else {
-                ++lit;
-            }
+        // --- Evict unmatchable frames -------------------------------------------
+        // A left frame is unmatchable when ALL right frames (sorted ascending)
+        // have timestamps strictly above left.oldest + MATCH_TOLERANCE_MS.
+        // Since the right buffer is sorted, right.oldest_ts() is its minimum;
+        // if that minimum already exceeds the window, no right frame can match.
+        bool evicted = false;
+        if (right_buf_.oldest_ts() > left_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
+            if (verbose_logging())
+                std::cerr << "[FrameSynchronizer] Evict unmatchable left ts="
+                          << left_buf_.oldest_ts() << "\n";
+            left_buf_.pop_oldest();
+            ++discarded_count_;
+            evicted = true;
+        } else if (left_buf_.oldest_ts() > right_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
+            if (verbose_logging())
+                std::cerr << "[FrameSynchronizer] Evict unmatchable right ts="
+                          << right_buf_.oldest_ts() << "\n";
+            right_buf_.pop_oldest();
+            ++discarded_count_;
+            evicted = true;
         }
+        if (evicted) continue;
+
+        if (left_buf_.empty() || right_buf_.empty()) break;
+
+        // --- Match --------------------------------------------------------------
+        // Attempt to pair the oldest left frame.  The sorted right buffer allows
+        // find_and_remove_nearest to exit early: once it sees a right frame with
+        // ts > left_ts + MATCH_TOLERANCE_MS it knows no closer candidate exists.
+        const int64_t left_ts   = left_buf_.oldest_ts();
+        auto          right_opt = right_buf_.find_and_remove_nearest(left_ts, MATCH_TOLERANCE_MS);
+
+        if (!right_opt) break;  // No right frame within tolerance; wait for more data.
+
+        auto left_opt = left_buf_.pop_oldest(); // guaranteed non-null: buffer was non-empty
+
+        MatchedPair pair;
+        pair.left        = std::move(*left_opt);
+        pair.right       = std::move(*right_opt);
+        pair.sequence_id = sequence_counter_++;
+
+        if (verbose_logging()) {
+            const int64_t diff = pair.right.timestamp_ms - pair.left.timestamp_ms;
+            std::cout << "[FrameSynchronizer] Match #" << pair.sequence_id
+                      << "  left="  << pair.left.timestamp_ms
+                      << "  right=" << pair.right.timestamp_ms
+                      << "  diff="  << diff << " ms\n";
+        }
+
+        Profiler& prof = Profiler::instance();
+        if (prof.enabled()) {
+            const int64_t now           = Profiler::now_us();
+            const int64_t oldest_arrive = std::min(pair.left.arrive_us,
+                                                   pair.right.arrive_us);
+            prof.record_match(oldest_arrive, now, left_buf_.size(), right_buf_.size());
+        }
+
+        on_pair_(std::move(pair));
+        ++matched_count_;
+        // A successful match may expose the next left frame for matching, so loop.
     }
-
-    // Evict frames that are too old to ever find a match.
-    // A frame is stale if it lags the newest frame in the opposing buffer
-    // by more than STALE_THRESHOLD_MS.
-    // Lambda: remove from `buf` any frame older than STALE_THRESHOLD_MS relative
-    // to the newest frame currently sitting in the opposing buffer `other`.
-    auto evict_stale = [&](std::deque<Frame>& buf, const std::deque<Frame>& other) {
-        if (buf.empty() || other.empty()) return;
-
-        // Newest timestamp on the opposing side acts as the staleness reference point.
-        int64_t max_other_ts = 0;
-        for (const auto& f : other)
-            max_other_ts = std::max(max_other_ts, f.timestamp_ms);
-
-        auto new_end = std::remove_if(buf.begin(), buf.end(),
-            [&](const Frame& f) {
-                bool stale = (max_other_ts - f.timestamp_ms) > STALE_THRESHOLD_MS;
-                if (stale) {
-                    if (verbose_logging()) {
-                        std::cerr << "[FrameSynchronizer] Discarding stale frame  ts="
-                                  << f.timestamp_ms << "  side="
-                                  << (f.side == CameraSide::LEFT ? "left" : "right") << "\n";
-                    }
-                    ++discarded_count_;
-                }
-                return stale;
-            });
-        buf.erase(new_end, buf.end());
-    };
-
-    evict_stale(left_buf_,  right_buf_);
-    evict_stale(right_buf_, left_buf_);
 }

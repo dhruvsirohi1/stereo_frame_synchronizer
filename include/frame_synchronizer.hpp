@@ -1,10 +1,10 @@
 #pragma once
 
 #include "frame.hpp"
+#include "sorted_ring_buffer.hpp"
 #include "thread_safe_queue.hpp"
 
 #include <atomic>
-#include <deque>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -12,6 +12,10 @@
 // FrameSynchronizer matches left/right frame pairs whose timestamps differ by
 // at most MATCH_TOLERANCE_MS milliseconds. Frames that cannot be matched within
 // STALE_THRESHOLD_MS of the newest opposing frame are discarded.
+//
+// Buffers are SortedRingBuffer<Frame, BUFFER_CAPACITY>: fixed-capacity,
+// sorted by timestamp_ms, giving O(1) eviction from the head and an early-exit
+// O(n) match search — versus the previous O(n*m) double-deque scan.
 //
 // Thread-safety: push_frame() may be called from any thread.
 // The synchronizer runs its own internal worker thread.
@@ -52,9 +56,11 @@ private:
     PairCallback           on_pair_;       // downstream pair consumer
 
     // Per-side frame buffers; both guarded by buffer_mutex_.
-    std::deque<Frame> left_buf_;
-    std::deque<Frame> right_buf_;
-    std::mutex        buffer_mutex_;
+    // Capacity covers STALE_THRESHOLD_MS / min-frame-interval with generous headroom.
+    static constexpr size_t BUFFER_CAPACITY = 128;
+    SortedRingBuffer<Frame, BUFFER_CAPACITY> left_buf_;
+    SortedRingBuffer<Frame, BUFFER_CAPACITY> right_buf_;
+    std::mutex                               buffer_mutex_;
 
     std::thread           thread_;             // the synchronizer's worker thread
     std::atomic<int>      done_count_{0};      // incremented by each CameraSource on completion; closes queue at 2
