@@ -1,0 +1,74 @@
+# ---------------------------------------------------------------------------
+# Stage 1 — Builder
+# Uses the locally-cached osrf/ros:humble-desktop image — no extra download.
+# ---------------------------------------------------------------------------
+FROM osrf/ros:humble-desktop AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-humble-cv-bridge \
+        ros-humble-image-transport \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /ros2_ws
+
+# Layout that satisfies bonus_a/CMakeLists.txt relative paths:
+#   MAIN_INC = ${CMAKE_CURRENT_SOURCE_DIR}/../include  →  src/include/
+#   MAIN_SRC = ${CMAKE_CURRENT_SOURCE_DIR}/../src      →  src/src/
+COPY include/   src/include/
+COPY src/       src/src/
+COPY bonus_a/   src/stereo_publisher/
+
+SHELL ["/bin/bash", "-c"]
+RUN source /opt/ros/humble/setup.bash && \
+    colcon build \
+        --packages-select stereo_publisher \
+        --cmake-args -DCMAKE_BUILD_TYPE=Release && \
+    rm -rf build/ log/
+
+# ---------------------------------------------------------------------------
+# Stage 2 — Runtime
+# Same base → Docker reuses cached layers, no extra disk cost.
+# ---------------------------------------------------------------------------
+FROM osrf/ros:humble-desktop
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-humble-cv-bridge \
+        ros-humble-image-transport \
+        ros-humble-foxglove-bridge \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /ros2_ws
+
+COPY --from=builder /ros2_ws/install/ install/
+
+RUN mkdir -p /data/input /data/output
+
+COPY entrypoint.ros.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# Foxglove Studio connects to this port via WebSocket
+EXPOSE 8765
+
+# Usage:
+#   docker build -f Dockerfile.ros -t stereo_pipeline_ros .
+#
+#   docker run --rm \
+#     -v /host/input:/data/input \
+#     -v /host/output:/data/output \
+#     -p 8765:8765 \
+#     stereo_pipeline_ros
+#
+# Then open Foxglove Studio → Open connection → ws://localhost:8765
+#
+# Override defaults:
+#   docker run ... stereo_pipeline_ros \
+#     --ros-args -p input_dir:=/data/input -p output_dir:=/data/output \
+#                -p num_workers:=4 -p strip_count:=4
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["--ros-args", \
+     "-p", "input_dir:=/data/input", \
+     "-p", "output_dir:=/data/output"]
