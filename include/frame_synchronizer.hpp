@@ -49,8 +49,9 @@ private:
     // Worker thread: routes incoming frames into per-side buffers, then attempts matching.
     void run();
 
-    // Scan both buffers for best-match pairs, emit them via on_pair_, then evict stale frames.
-    void try_match_and_evict();
+    // Match frames from both buffers.  When final_pass=true, also evict
+    // provably unmatchable frames (safe only when all frames have arrived).
+    void try_match_and_evict(bool final_pass);
 
     ThreadSafeQueue<Frame> input_queue_;   // receives frames from both CameraSources
     PairCallback           on_pair_;       // downstream pair consumer
@@ -64,7 +65,6 @@ private:
 
     std::thread           thread_;             // the synchronizer's worker thread
     std::atomic<int>      done_count_{0};      // incremented by each CameraSource on completion; closes queue at 2
-    std::atomic<uint64_t> sequence_counter_{0}; // incremented per match; gives Aggregator its sort key
 
     // Diagnostic counters
     std::atomic<int> matched_count_{0};    // total pairs successfully matched

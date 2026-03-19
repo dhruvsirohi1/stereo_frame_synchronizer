@@ -110,7 +110,7 @@ void CameraSource::run() {
     }
 
     std::cout << "[CameraSource-" << side_str << "] Streaming "
-              << files.size() << " frames (unsorted — SortedRingBuffer handles ordering)\n";
+              << files.size() << " frames (filesystem order — simulating packet transport)\n";
 
     std::mt19937 rng(std::random_device{}());
     std::uniform_int_distribution<int> jitter(-2, 2); // ±2 ms noise

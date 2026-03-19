@@ -66,10 +66,11 @@ void FrameSynchronizer::run() {
                 forced = right_buf_.insert(std::move(frame));
             if (forced) ++discarded_count_;
         }
+        try_match_and_evict(/*final_pass=*/false);  // match in real-time; no eviction
     }
 
-    // Final pass: all frames have been buffered — match and evict in timestamp order.
-    try_match_and_evict();
+    // Final pass: evict unmatchable frames and drain remaining pairs.
+    try_match_and_evict(/*final_pass=*/true);
 
     std::cout << "[FrameSynchronizer] Done — matched: " << matched_count_
               << "  discarded: " << discarded_count_ << "\n";
@@ -79,48 +80,48 @@ void FrameSynchronizer::run() {
 // Matching + eviction logic
 // ---------------------------------------------------------------------------
 
-// Attempt to match and evict using SortedRingBuffer operations.
+// Attempt to match and (optionally) evict using SortedRingBuffer operations.
 //
-// Called once after all frames have been buffered (deferred matching).
-// Each iteration:
-//   1. Evict unmatchable frames: if the opposing buffer's oldest frame is
-//      already beyond the candidate's match window (oldest_opposing > oldest +
-//      MATCH_TOLERANCE_MS) then no future right frame can ever match this left
-//      frame, so discard it.  This is safe to do only in the final pass when
-//      the full frame population is present — during streaming we defer to avoid
-//      premature eviction caused by out-of-order filesystem delivery.
-//   2. Match: try to pair the oldest left frame with the nearest right frame
-//      within MATCH_TOLERANCE_MS.  find_and_remove_nearest walks the sorted
-//      chain and exits early once ts > target + tolerance.
-//   3. Repeat until both buffers are empty or no match/eviction occurs.
-void FrameSynchronizer::try_match_and_evict() {
+// `final_pass=false` (called after each incoming frame):
+//   Match only — no eviction.  We cannot safely evict without knowing which
+//   frames are still in transit through the packet transport layer.
+//
+// `final_pass=true` (called once after both sources have finished):
+//   Evict frames that are provably unmatchable, then match the rest.
+//   A left frame is unmatchable when the right buffer's oldest frame (the
+//   minimum right timestamp) already exceeds left.oldest + MATCH_TOLERANCE_MS,
+//   meaning no current or future right frame can form a valid pair with it.
+//
+// Chronological ordering guarantee:
+//   sequence_id is set to pair.left.timestamp_ms (not a counter), so the
+//   Aggregator's std::map<uint64_t,MatchedPair> naturally sorts pairs by
+//   timestamp and the drain-at-close loop writes them in chronological order.
+void FrameSynchronizer::try_match_and_evict(bool final_pass) {
     std::lock_guard<std::mutex> lock(buffer_mutex_);
 
     for (;;) {
         if (left_buf_.empty() || right_buf_.empty()) break;
 
-        // --- Evict unmatchable frames -------------------------------------------
-        // A left frame is unmatchable when ALL right frames (sorted ascending)
-        // have timestamps strictly above left.oldest + MATCH_TOLERANCE_MS.
-        // Since the right buffer is sorted, right.oldest_ts() is its minimum;
-        // if that minimum already exceeds the window, no right frame can match.
-        bool evicted = false;
-        if (right_buf_.oldest_ts() > left_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
-            if (verbose_logging())
-                std::cerr << "[FrameSynchronizer] Evict unmatchable left ts="
-                          << left_buf_.oldest_ts() << "\n";
-            left_buf_.pop_oldest();
-            ++discarded_count_;
-            evicted = true;
-        } else if (left_buf_.oldest_ts() > right_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
-            if (verbose_logging())
-                std::cerr << "[FrameSynchronizer] Evict unmatchable right ts="
-                          << right_buf_.oldest_ts() << "\n";
-            right_buf_.pop_oldest();
-            ++discarded_count_;
-            evicted = true;
+        // --- Evict unmatchable frames (final pass only) -------------------------
+        if (final_pass) {
+            bool evicted = false;
+            if (right_buf_.oldest_ts() > left_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
+                if (verbose_logging())
+                    std::cerr << "[FrameSynchronizer] Evict unmatchable left ts="
+                              << left_buf_.oldest_ts() << "\n";
+                left_buf_.pop_oldest();
+                ++discarded_count_;
+                evicted = true;
+            } else if (left_buf_.oldest_ts() > right_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
+                if (verbose_logging())
+                    std::cerr << "[FrameSynchronizer] Evict unmatchable right ts="
+                              << right_buf_.oldest_ts() << "\n";
+                right_buf_.pop_oldest();
+                ++discarded_count_;
+                evicted = true;
+            }
+            if (evicted) continue;
         }
-        if (evicted) continue;
 
         if (left_buf_.empty() || right_buf_.empty()) break;
 
@@ -138,7 +139,10 @@ void FrameSynchronizer::try_match_and_evict() {
         MatchedPair pair;
         pair.left        = std::move(*left_opt);
         pair.right       = std::move(*right_opt);
-        pair.sequence_id = sequence_counter_++;
+        // Use the left frame's timestamp as sequence_id so the Aggregator's
+        // map<uint64_t,MatchedPair> sorts pairs by timestamp, not match order.
+        // This guarantees chronological output even when packets arrive out of order.
+        pair.sequence_id = static_cast<uint64_t>(pair.left.timestamp_ms);
 
         if (verbose_logging()) {
             const int64_t diff = pair.right.timestamp_ms - pair.left.timestamp_ms;
