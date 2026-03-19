@@ -34,12 +34,10 @@ void FrameSynchronizer::push_frame(Frame frame) {
     input_queue_.push(std::move(frame));
 }
 
-void FrameSynchronizer::signal_done(CameraSide side) {
-    if (side == CameraSide::LEFT)  left_done_  = true;
-    else                           right_done_ = true;
-
-    // Close the queue once both sources are exhausted
-    if (left_done_ && right_done_) {
+void FrameSynchronizer::signal_done(CameraSide /*side*/) {
+    // fetch_add returns the old value; the second caller (old value == 1) closes the queue.
+    // Using a single atomic avoids the TOCTOU race of checking two separate atomics.
+    if (done_count_.fetch_add(1) == 1) {
         input_queue_.close();
     }
 }

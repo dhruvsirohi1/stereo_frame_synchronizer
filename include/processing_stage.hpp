@@ -7,13 +7,13 @@
 #include <thread>
 #include <vector>
 
-// ProcessingStage maintains a pool of worker threads. Each worker picks up a
-// MatchedPair and orchestrates the parallel downsampling of both images.
+// ProcessingStage maintains a pool of worker threads. When a MatchedPair
+// arrives via push(), it is immediately decomposed into (strip_count * 2)
+// fine-grained strip tasks — strip_count strips per image (left and right).
+// These tasks are enqueued into a shared work queue that all workers drain,
+// so the downsampling work for every pair is spread across the entire pool.
 //
 // Downsampling: width/2 x height/2 via 2×2 block averaging.
-// The pixel rows are partitioned across strip_count_ async tasks so that both
-// left and right images are processed concurrently in multiple strips each.
-//
 // cv::resize is NOT used; downsampling is implemented from scratch.
 class ProcessingStage {
 public:
@@ -42,14 +42,6 @@ private:
     // Entry point for each worker thread: pops pairs and processes them.
     void worker_run();
 
-    // Downsample `src` (src_w × src_h) to (src_w/2 × src_h/2) using 2×2 averaging.
-    // The output rows are split into `num_strips` horizontal bands, each processed
-    // concurrently via std::async. Returns the downsampled pixel buffer.
-    static std::vector<uint8_t> parallel_downsample(
-        const std::vector<uint8_t>& src,
-        int src_w, int src_h,
-        int num_strips);
-
     // Compute output pixels for rows [row_start, row_end) of the downsampled image.
     // Each output pixel is the average of a 2×2 block in the source image.
     static void downsample_rows(
@@ -57,7 +49,7 @@ private:
         int src_w, int dst_w, int dst_h,
         int row_start, int row_end);
 
-    ThreadSafeQueue<MatchedPair> input_queue_;  // incoming matched pairs
+    ThreadSafeQueue<std::function<void()>> work_queue_;  // strip tasks executed by the worker pool
     OutputCallback               on_output_;    // downstream result consumer
     int                          num_workers_;  // size of the thread pool
     int                          strip_count_;  // row-strips per image for parallel downsampling

@@ -57,8 +57,7 @@ private:
     std::mutex        buffer_mutex_;
 
     std::thread           thread_;             // the synchronizer's worker thread
-    std::atomic<bool>     left_done_{false};   // set when the left CameraSource signals done
-    std::atomic<bool>     right_done_{false};  // set when the right CameraSource signals done
+    std::atomic<int>      done_count_{0};      // incremented by each CameraSource on completion; closes queue at 2
     std::atomic<uint64_t> sequence_counter_{0}; // incremented per match; gives Aggregator its sort key
 
     // Diagnostic counters

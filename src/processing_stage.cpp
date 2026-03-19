@@ -2,10 +2,10 @@
 #include "profiler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
-#include <future>
 #include <iostream>
-#include <mutex>
+#include <memory>
 
 static bool verbose_logging() {
     static bool v = (std::getenv("STEREO_VERBOSE") != nullptr &&
@@ -232,6 +232,24 @@ static void downsample_rows_neon(
 #endif  // HAVE_NEON
 
 // ---------------------------------------------------------------------------
+// Per-pair shared state (lives until the last strip task completes)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct PairState {
+    MatchedPair          pair;
+    std::vector<uint8_t> left_out;
+    std::vector<uint8_t> right_out;
+    std::atomic<int>     strips_remaining{0};
+    int left_dst_w{0},   left_dst_h{0};
+    int right_dst_w{0},  right_dst_h{0};
+    std::function<void(MatchedPair)> on_output;
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
 // Construction / lifecycle
 // ---------------------------------------------------------------------------
 
@@ -253,12 +271,8 @@ void ProcessingStage::join() {
         if (t.joinable()) t.join();
 }
 
-void ProcessingStage::push(MatchedPair pair) {
-    input_queue_.push(std::move(pair));
-}
-
 void ProcessingStage::close() {
-    input_queue_.close();
+    work_queue_.close();
 }
 
 // ---------------------------------------------------------------------------
@@ -286,88 +300,96 @@ void ProcessingStage::downsample_rows(
 }
 
 // ---------------------------------------------------------------------------
-// Parallel downsample
+// push(): decompose a pair into strip tasks and enqueue them for the pool
 // ---------------------------------------------------------------------------
 
-std::vector<uint8_t> ProcessingStage::parallel_downsample(
-    const std::vector<uint8_t>& src,
-    int src_w, int src_h,
-    int num_strips)
-{
-    const int dst_w = src_w / 2;
-    const int dst_h = src_h / 2;
-    std::vector<uint8_t> dst(static_cast<size_t>(dst_w) * dst_h);
+void ProcessingStage::push(MatchedPair pair) {
+    const int left_src_w  = pair.left.width;
+    const int left_src_h  = pair.left.height;
+    const int left_dst_w  = left_src_w / 2;
+    const int left_dst_h  = left_src_h / 2;
 
-    const int rows_per_strip = (dst_h + num_strips - 1) / num_strips;
-    std::vector<std::future<void>> futures;
-    futures.reserve(num_strips);
+    // Fix #5: use each image's own dimensions, not the left image's for both.
+    const int right_src_w = pair.right.width;
+    const int right_src_h = pair.right.height;
+    const int right_dst_w = right_src_w / 2;
+    const int right_dst_h = right_src_h / 2;
 
-    const uint8_t* src_ptr = src.data();
-    uint8_t*       dst_ptr = dst.data();
+    // Clamp strip count so we never create empty strips.
+    const int left_strips  = std::min(strip_count_, std::max(1, left_dst_h));
+    const int right_strips = std::min(strip_count_, std::max(1, right_dst_h));
 
-    for (int s = 0; s < num_strips; ++s) {
-        int row_start = s * rows_per_strip;
-        int row_end   = std::min(row_start + rows_per_strip, dst_h);
-        if (row_start >= dst_h) break;
+    auto state = std::make_shared<PairState>();
+    state->pair = std::move(pair);
+    state->left_out.resize(static_cast<size_t>(left_dst_w)  * left_dst_h);
+    state->right_out.resize(static_cast<size_t>(right_dst_w) * right_dst_h);
+    state->strips_remaining = left_strips + right_strips;
+    state->left_dst_w  = left_dst_w;
+    state->left_dst_h  = left_dst_h;
+    state->right_dst_w = right_dst_w;
+    state->right_dst_h = right_dst_h;
+    state->on_output   = on_output_;
 
-        futures.push_back(std::async(std::launch::async,
-            [src_ptr, dst_ptr, src_w, dst_w, dst_h, row_start, row_end]() {
-                downsample_rows(src_ptr, dst_ptr,
-                                src_w, dst_w, dst_h,
-                                row_start, row_end);
-            }));
-    }
+    if (Profiler::instance().enabled())
+        state->pair.process_start_us = Profiler::now_us();
 
-    for (auto& f : futures) f.get();
-    return dst;
+    // Enqueue strip tasks for one image into the shared work queue.
+    // Workers (fix #4) drain this queue directly — no extra threads spawned.
+    auto enqueue_strips = [this, &state](
+            const uint8_t* src, uint8_t* dst,
+            int src_w, int dst_w, int dst_h, int num_strips) {
+        const int rows_per_strip = (dst_h + num_strips - 1) / num_strips;
+        for (int s = 0; s < num_strips; ++s) {
+            const int row_start = s * rows_per_strip;
+            const int row_end   = std::min(row_start + rows_per_strip, dst_h);
+            work_queue_.push([state, src, dst, src_w, dst_w, dst_h,
+                              row_start, row_end]() {
+                downsample_rows(src, dst, src_w, dst_w, dst_h, row_start, row_end);
+                // The last strip to finish finalises the pair and forwards it.
+                if (--state->strips_remaining == 0) {
+                    state->pair.left.data    = std::move(state->left_out);
+                    state->pair.right.data   = std::move(state->right_out);
+                    state->pair.left.width   = state->left_dst_w;
+                    state->pair.left.height  = state->left_dst_h;
+                    state->pair.right.width  = state->right_dst_w;
+                    state->pair.right.height = state->right_dst_h;
+                    if (verbose_logging()) {
+                        std::cout << "[ProcessingStage] Downsampled pair #"
+                                  << state->pair.sequence_id << "\n";
+                    }
+                    if (Profiler::instance().enabled()) {
+                        Profiler::instance().record_processing(
+                            0, Profiler::now_us() - state->pair.process_start_us);
+                    }
+                    state->on_output(std::move(state->pair));
+                }
+            });
+        }
+    };
+
+    // Capture raw pointers before enqueueing — state keeps the vectors alive.
+    const uint8_t* left_src  = state->pair.left.data.data();
+    uint8_t*       left_dst  = state->left_out.data();
+    const uint8_t* right_src = state->pair.right.data.data();
+    uint8_t*       right_dst = state->right_out.data();
+
+    enqueue_strips(left_src,  left_dst,  left_src_w,  left_dst_w,  left_dst_h,  left_strips);
+    enqueue_strips(right_src, right_dst, right_src_w, right_dst_w, right_dst_h, right_strips);
 }
 
 // ---------------------------------------------------------------------------
-// Worker loop
+// Worker loop — pops and executes strip tasks from the shared queue
 // ---------------------------------------------------------------------------
 
 void ProcessingStage::worker_run() {
-    // Log the active downsampling path once across all worker threads.
     static std::once_flag log_flag;
     std::call_once(log_flag, []() {
         std::cout << "[ProcessingStage] Downsampling path: " << simd_path_name()
                   << "  (set STEREO_SIMD=0 to force scalar)\n";
     });
 
-    MatchedPair pair;
-    while (input_queue_.pop(pair)) {
-        Profiler& prof        = Profiler::instance();
-        const size_t  qdepth  = input_queue_.size();
-        const int64_t t_start = prof.enabled() ? Profiler::now_us() : 0;
-        if (prof.enabled()) pair.process_start_us = t_start;
-
-        const int src_w = pair.left.width;
-        const int src_h = pair.left.height;
-        const int out_w = src_w / 2;
-        const int out_h = src_h / 2;
-
-        auto left_future = std::async(std::launch::async, [&]() {
-            return parallel_downsample(pair.left.data,  src_w, src_h, strip_count_);
-        });
-        auto right_future = std::async(std::launch::async, [&]() {
-            return parallel_downsample(pair.right.data, src_w, src_h, strip_count_);
-        });
-
-        pair.left.data  = left_future.get();
-        pair.right.data = right_future.get();
-
-        pair.left.width   = out_w;  pair.left.height  = out_h;
-        pair.right.width  = out_w;  pair.right.height = out_h;
-
-        if (verbose_logging()) {
-            std::cout << "[ProcessingStage] Downsampled pair #" << pair.sequence_id
-                      << "  " << src_w << "x" << src_h
-                      << " -> " << out_w << "x" << out_h << "\n";
-        }
-
-        if (prof.enabled())
-            prof.record_processing(qdepth, Profiler::now_us() - t_start);
-
-        on_output_(std::move(pair));
+    std::function<void()> task;
+    while (work_queue_.pop(task)) {
+        task();
     }
 }
