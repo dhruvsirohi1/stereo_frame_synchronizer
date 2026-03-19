@@ -104,6 +104,19 @@ void FrameSynchronizer::try_match_and_evict(bool final_pass) {
 
         auto left_opt = left_buf_.pop_oldest();  // non-null: buffer was non-empty above
 
+        // Dimension check: left and right must have the same resolution.
+        // Mismatched pairs cannot be meaningfully processed; discard both.
+        if (left_opt->width  != right_opt->width ||
+            left_opt->height != right_opt->height) {
+            std::cout << "[FrameSynchronizer] Discard dimension mismatch:"
+                      << " left=" << left_opt->width << "x" << left_opt->height
+                      << " (ts=" << left_opt->timestamp_ms << ")"
+                      << " right=" << right_opt->width << "x" << right_opt->height
+                      << " (ts=" << right_opt->timestamp_ms << ")\n";
+            discarded_count_ += 2;
+            continue;
+        }
+
         MatchedPair pair;
         pair.left        = std::move(*left_opt);
         pair.right       = std::move(*right_opt);
