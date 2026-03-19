@@ -86,16 +86,57 @@ target_compile_options(bench_pipeline PRIVATE -Wall -Wextra -O3 ${SIMD_FLAGS})
 target_compile_definitions(bench_pipeline PRIVATE ${SIMD_DEFINITION})
 
 # ---------------------------------------------------------------------------
-# Tests (optional, built only if gtest is available)
+# Tests — GTest fetched automatically so Docker builds need no extra packages
 # ---------------------------------------------------------------------------
-find_package(GTest QUIET)
-if(GTest_FOUND)
-    enable_testing()
-    add_executable(test_synchronizer tests/test_synchronizer.cpp
-        src/frame_synchronizer.cpp)
-    target_include_directories(test_synchronizer PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(test_synchronizer PRIVATE
-        GTest::gtest_main Threads::Threads)
-    add_test(NAME SynchronizerTests COMMAND test_synchronizer)
-endif()
+include(FetchContent)
+FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG        v1.15.2
+)
+# Prevent GTest from overriding our compiler/linker settings
+set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+
+enable_testing()
+
+add_executable(test_synchronizer tests/test_synchronizer.cpp
+    src/frame_synchronizer.cpp)
+target_include_directories(test_synchronizer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(test_synchronizer PRIVATE
+    GTest::gtest_main Threads::Threads)
+target_compile_definitions(test_synchronizer PRIVATE ${SIMD_DEFINITION})
+add_test(NAME SynchronizerTests COMMAND test_synchronizer)
+
+add_executable(test_sorted_ring_buffer tests/test_sorted_ring_buffer.cpp)
+target_include_directories(test_sorted_ring_buffer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(test_sorted_ring_buffer PRIVATE GTest::gtest_main)
+add_test(NAME SortedRingBufferTests COMMAND test_sorted_ring_buffer)
+
+add_executable(test_thread_safe_queue tests/test_thread_safe_queue.cpp)
+target_include_directories(test_thread_safe_queue PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(test_thread_safe_queue PRIVATE
+    GTest::gtest_main Threads::Threads)
+add_test(NAME ThreadSafeQueueTests COMMAND test_thread_safe_queue)
+
+add_executable(test_processing_stage tests/test_processing_stage.cpp
+    src/processing_stage.cpp)
+target_include_directories(test_processing_stage PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(test_processing_stage PRIVATE
+    GTest::gtest_main Threads::Threads)
+target_compile_options(test_processing_stage PRIVATE ${SIMD_FLAGS})
+target_compile_definitions(test_processing_stage PRIVATE ${SIMD_DEFINITION})
+add_test(NAME ProcessingStageTests COMMAND test_processing_stage)
+
+add_executable(test_aggregator tests/test_aggregator.cpp
+    src/aggregator.cpp)
+target_include_directories(test_aggregator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(test_aggregator PRIVATE
+    GTest::gtest_main Threads::Threads ${OpenCV_LIBS})
+add_test(NAME AggregatorTests COMMAND test_aggregator)
