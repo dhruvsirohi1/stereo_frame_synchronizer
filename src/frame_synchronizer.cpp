@@ -1,5 +1,7 @@
 #include "frame_synchronizer.hpp"
 
+#include <iostream>
+
 FrameSynchronizer::FrameSynchronizer(PairCallback on_pair)
     : on_pair_(std::move(on_pair)) {}
 
@@ -20,6 +22,100 @@ void FrameSynchronizer::signal_done(CameraSide /*side*/) {
         input_queue_.close();
 }
 
-void FrameSynchronizer::run() {}
+// ---------------------------------------------------------------------------
+// Worker thread
+// ---------------------------------------------------------------------------
 
-void FrameSynchronizer::try_match_and_evict(bool /*final_pass*/) {}
+void FrameSynchronizer::run() {
+    Frame frame;
+    while (input_queue_.pop(frame)) {
+        {
+            std::lock_guard<std::mutex> lock(buffer_mutex_);
+
+            // Staleness check: discard frames that are more than STALE_THRESHOLD_MS
+            // older than the newest frame already in the opposing buffer.
+            // This bounds buffer growth and prevents stale frames from blocking matches.
+            auto& own_buf      = (frame.side == CameraSide::LEFT) ? left_buf_  : right_buf_;
+            auto& opposing_buf = (frame.side == CameraSide::LEFT) ? right_buf_ : left_buf_;
+
+            if (!opposing_buf.empty() &&
+                frame.timestamp_ms < opposing_buf.newest_ts() - STALE_THRESHOLD_MS) {
+                std::cout << "[FrameSynchronizer] Discard stale "
+                          << (frame.side == CameraSide::LEFT ? "left" : "right")
+                          << " ts=" << frame.timestamp_ms
+                          << " (opposing newest=" << opposing_buf.newest_ts() << ")\n";
+                ++discarded_count_;
+                continue;
+            }
+
+            own_buf.insert(std::move(frame));
+        }
+        try_match_and_evict(/*final_pass=*/false);
+    }
+
+    // Both cameras are done: evict any provably unmatchable frames, then drain.
+    try_match_and_evict(/*final_pass=*/true);
+
+    std::cout << "[FrameSynchronizer] Done — matched: " << matched_count_
+              << "  discarded: " << discarded_count_ << "\n";
+}
+
+// ---------------------------------------------------------------------------
+// Matching + eviction
+// ---------------------------------------------------------------------------
+
+void FrameSynchronizer::try_match_and_evict(bool final_pass) {
+    std::lock_guard<std::mutex> lock(buffer_mutex_);
+
+    for (;;) {
+        if (left_buf_.empty() || right_buf_.empty()) break;
+
+        // Final pass only: evict frames that are provably unmatchable.
+        // A left frame is unmatchable when the smallest right timestamp already
+        // exceeds left.oldest + tolerance — no present or future right frame
+        // can form a valid pair with it (and vice versa for right).
+        if (final_pass) {
+            bool evicted = false;
+            if (right_buf_.oldest_ts() > left_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
+                std::cout << "[FrameSynchronizer] Evict unmatchable left ts="
+                          << left_buf_.oldest_ts() << "\n";
+                left_buf_.pop_oldest();
+                ++discarded_count_;
+                evicted = true;
+            } else if (left_buf_.oldest_ts() > right_buf_.oldest_ts() + MATCH_TOLERANCE_MS) {
+                std::cout << "[FrameSynchronizer] Evict unmatchable right ts="
+                          << right_buf_.oldest_ts() << "\n";
+                right_buf_.pop_oldest();
+                ++discarded_count_;
+                evicted = true;
+            }
+            if (evicted) continue;
+        }
+
+        if (left_buf_.empty() || right_buf_.empty()) break;
+
+        // Try to pair the oldest left frame with the closest right frame within tolerance.
+        // find_and_remove_nearest walks the sorted chain and exits early once
+        // right.ts > left.ts + tolerance, so no unnecessary work is done.
+        const int64_t left_ts   = left_buf_.oldest_ts();
+        auto          right_opt = right_buf_.find_and_remove_nearest(left_ts, MATCH_TOLERANCE_MS);
+
+        if (!right_opt) break;  // no right frame within tolerance; wait for more data
+
+        auto left_opt = left_buf_.pop_oldest();  // non-null: buffer was non-empty above
+
+        MatchedPair pair;
+        pair.left        = std::move(*left_opt);
+        pair.right       = std::move(*right_opt);
+        pair.sequence_id = next_seq_id_++;  // monotonic; Aggregator uses this to reorder
+
+        std::cout << "[FrameSynchronizer] Match #" << pair.sequence_id
+                  << "  left="  << pair.left.timestamp_ms
+                  << "  right=" << pair.right.timestamp_ms
+                  << "  diff="  << (pair.right.timestamp_ms - pair.left.timestamp_ms) << " ms\n";
+
+        on_pair_(std::move(pair));
+        ++matched_count_;
+        // A successful match may expose the next oldest left frame, so loop.
+    }
+}

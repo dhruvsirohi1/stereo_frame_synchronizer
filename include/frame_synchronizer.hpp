@@ -65,6 +65,7 @@ private:
 
     std::thread           thread_;             // the synchronizer's worker thread
     std::atomic<int>      done_count_{0};      // incremented by each CameraSource on completion; closes queue at 2
+    std::atomic<uint64_t> next_seq_id_{0};     // monotonic counter assigned to each emitted MatchedPair
 
     // Diagnostic counters
     std::atomic<int> matched_count_{0};    // total pairs successfully matched
