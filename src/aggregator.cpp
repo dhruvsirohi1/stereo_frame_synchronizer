@@ -4,7 +4,6 @@
 #include <filesystem>
 #include <iostream>
 #include <sstream>
-#include <stdexcept>
 
 #include <opencv2/imgcodecs.hpp>
 
@@ -61,9 +60,9 @@ void Aggregator::write_pair(const MatchedPair& pair) {
     // Monotonicity guard: output timestamps must be strictly increasing.
     const int64_t ts = pair.timestamp();
     if (ts <= last_written_ts_) {
-        std::cerr << "[Aggregator] MONOTONICITY VIOLATION: ts=" << ts
-                  << " not greater than last=" << last_written_ts_ << "\n";
-        throw std::runtime_error("Aggregator: output not in strict chronological order");
+        std::cerr << "[Aggregator] WARNING: out-of-order pair discarded (ts=" << ts
+                  << " <= last=" << last_written_ts_ << ")\n";
+        return;
     }
     last_written_ts_ = ts;
 

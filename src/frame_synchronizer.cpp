@@ -131,7 +131,7 @@ void FrameSynchronizer::try_match_and_evict(bool final_pass) {
                   << "  diff="  << (pair.right.timestamp_ms - pair.left.timestamp_ms) << " ms\n";
 
         {
-            const int64_t oldest_arrive = std::max(pair.left.timestamp_ms, pair.right.timestamp_ms);
+            const int64_t oldest_arrive = std::min(pair.left.arrive_us, pair.right.arrive_us);
             Profiler::instance().record_match(pair.sequence_id, oldest_arrive,
                                              Profiler::now_us(),
                                              left_buf_.size(), right_buf_.size());
