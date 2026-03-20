@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# Stage 1 — Builder
+# ---------------------------------------------------------------------------
+FROM osrf/ros:humble-desktop AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-humble-cv-bridge \
+        ros-humble-image-transport \
+        libpcl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /ros2_ws
+
+COPY bonus_b/ src/pointcloud_projector/
+
+SHELL ["/bin/bash", "-c"]
+RUN source /opt/ros/humble/setup.bash && \
+    colcon build \
+        --packages-select pointcloud_projector \
+        --cmake-args -DCMAKE_BUILD_TYPE=Release && \
+    rm -rf build/ log/
+
+# ---------------------------------------------------------------------------
+# Stage 2 — Runtime
+# ---------------------------------------------------------------------------
+FROM osrf/ros:humble-desktop
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-humble-cv-bridge \
+        ros-humble-image-transport \
+        ros-humble-foxglove-bridge \
+        libpcl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /ros2_ws
+
+COPY --from=builder /ros2_ws/install/ install/
+
+# Default mount points for PCD and calibration files
+RUN mkdir -p /data
+
+COPY entrypoint.bonus_b.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# Foxglove Studio connects to this port via WebSocket
+EXPOSE 8765
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["--ros-args", \
+     "-p", "pcd_file:=/data/Color3D_SGBM_example.pcd", \
+     "-p", "calib_file:=/data/calibration.txt"]
