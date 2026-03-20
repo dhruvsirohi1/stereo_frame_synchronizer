@@ -233,7 +233,7 @@ public:
         img_msg->header.frame_id = frame_id;
 
         // Build CameraInfo message
-        auto ci_msg = std::make_unique<sensor_msgs::msg::CameraInfo>();
+        auto ci_msg = std::make_shared<sensor_msgs::msg::CameraInfo>();
         ci_msg->header.stamp    = stamp;
         ci_msg->header.frame_id = frame_id;
         ci_msg->width  = static_cast<uint32_t>(img_w);
@@ -255,17 +255,22 @@ public:
                      0.0, intr.fy, intr.cy, extr.ty,
                      0.0, 0.0, 1.0, 0.0};
 
+        // Store messages as members so the timer lambda stays non-mutable
+        // (rclcpp Humble's function_traits rejects mutable lambdas).
+        img_msg_  = std::move(img_msg);
+        ci_msg_   = std::move(ci_msg);
+
         // Republish the same projected image at 1 Hz with an updated timestamp.
         // Foxglove Studio and RViz2 require a live stream; without this they show
         // the topic as stale after the first message.
         timer_ = this->create_wall_timer(
             std::chrono::seconds(1),
-            [this, img_msg = std::move(img_msg), ci_msg = std::move(ci_msg)]() mutable {
+            [this]() {
                 auto now = this->get_clock()->now();
-                img_msg->header.stamp  = now;
-                ci_msg->header.stamp   = now;
-                image_pub_->publish(*img_msg);
-                caminfo_pub_->publish(*ci_msg);
+                img_msg_->header.stamp = now;
+                ci_msg_->header.stamp  = now;
+                image_pub_->publish(*img_msg_);
+                caminfo_pub_->publish(*ci_msg_);
                 RCLCPP_INFO_ONCE(this->get_logger(),
                                  "Publishing projected image + camera_info at 1 Hz");
             });
@@ -275,6 +280,8 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr      image_pub_;
     rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr caminfo_pub_;
     rclcpp::TimerBase::SharedPtr                               timer_;
+    sensor_msgs::msg::Image::SharedPtr                         img_msg_;
+    sensor_msgs::msg::CameraInfo::SharedPtr                    ci_msg_;
 };
 
 // ---------------------------------------------------------------------------

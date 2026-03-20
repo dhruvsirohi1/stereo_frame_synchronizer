@@ -8,7 +8,9 @@
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/core.hpp>
 
+#include <chrono>
 #include <string>
+#include <thread>
 
 // ---------------------------------------------------------------------------
 // StereoPublisher
@@ -31,13 +33,12 @@ public:
         // Parameters
         this->declare_parameter<std::string>("input_dir",   "/data/input");
         this->declare_parameter<std::string>("output_dir",  "/data/output");
-        this->declare_parameter<int>("num_workers",  4);
-        this->declare_parameter<int>("strip_count",  4);
+        this->declare_parameter<int>("num_workers", 4);
 
         input_dir_  = this->get_parameter("input_dir").as_string();
         output_dir_ = this->get_parameter("output_dir").as_string();
-        int num_workers = this->get_parameter("num_workers").as_int();
-        int strip_count = this->get_parameter("strip_count").as_int();
+        const unsigned num_workers =
+            static_cast<unsigned>(this->get_parameter("num_workers").as_int());
 
         // Publishers
         left_pub_  = this->create_publisher<sensor_msgs::msg::Image>(
@@ -56,7 +57,7 @@ public:
                 publish_pair(pair);
                 aggregator_->push(std::move(pair));
             },
-            num_workers, strip_count);
+            num_workers);
 
         sync_ = std::make_unique<FrameSynchronizer>(
             [this](MatchedPair pair) { processing_->push(std::move(pair)); });
@@ -111,6 +112,7 @@ private:
 
         left_pub_->publish(*make_msg(pair.left));
         right_pub_->publish(*make_msg(pair.right));
+        std::this_thread::sleep_for(std::chrono::seconds(1));
 
         RCLCPP_DEBUG(this->get_logger(), "Published pair seq=%lu", pair.sequence_id);
     }
