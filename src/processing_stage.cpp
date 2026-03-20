@@ -1,4 +1,5 @@
 #include "processing_stage.hpp"
+#include "profiler.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -246,6 +247,7 @@ void ProcessingStage::push(MatchedPair pair) {
 
     auto state = std::make_shared<PairState>();
     state->pair      = std::move(pair);
+    state->pair.process_start_us = Profiler::now_us();
     state->left_out.resize(static_cast<size_t>(left_dst_w)  * left_dst_h);
     state->right_out.resize(static_cast<size_t>(right_dst_w) * right_dst_h);
     state->strips_remaining = left_strips + right_strips;
@@ -274,6 +276,9 @@ void ProcessingStage::push(MatchedPair pair) {
                 downsample_rows(src, dst, src_w, dst_w, dst_h, row_start, row_end);
                 // The last strip to finish replaces the frame data and forwards the pair.
                 if (--state->strips_remaining == 0) {
+                    Profiler::instance().record_processing(
+                        state->pair.sequence_id,
+                        Profiler::now_us() - state->pair.process_start_us);
                     state->pair.left.data    = std::move(state->left_out);
                     state->pair.right.data   = std::move(state->right_out);
                     state->pair.left.width   = state->left_dst_w;

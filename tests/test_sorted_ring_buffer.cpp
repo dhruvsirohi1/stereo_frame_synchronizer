@@ -296,3 +296,26 @@ TEST(SortedRingBuffer, NewestTsOnEmptyIsMinInt) {
     Buf8 buf;
     EXPECT_EQ(buf.newest_ts(), std::numeric_limits<int64_t>::min());
 }
+
+// ---------------------------------------------------------------------------
+// Sandbox — edit freely for rapid manual iteration
+// ---------------------------------------------------------------------------
+
+TEST(SortedRingBuffer, Sandbox) {
+    SortedRingBuffer<Ts, 6> buf;
+
+    buf.insert(make_ts(100, 1));
+    buf.insert(make_ts(50,  2));
+    buf.insert(make_ts(103, 3));
+    buf.insert(make_ts(80,  4));
+    buf.insert(make_ts(99,  4));
+    buf.print_buffer("after inserts");
+
+    auto r = buf.find_and_remove_nearest(105, 15);
+    std::cout << "find_nearest(105, tol=15) → "
+              << (r ? std::to_string(r->timestamp_ms) : "nullopt") << "\n";
+    buf.print_buffer("after find_nearest");
+
+    buf.pop_oldest();
+    buf.print_buffer("after pop_oldest");
+}

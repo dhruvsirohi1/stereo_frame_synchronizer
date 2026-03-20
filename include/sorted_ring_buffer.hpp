@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <optional>
 
@@ -38,13 +39,6 @@ class SortedRingBuffer {
         "(raise the limit deliberately if you need a larger buffer)");
 
 public:
-    struct Slot {
-        T       data;
-        int32_t sorted_next{-1};  // next slot in sorted chain  (-1 = end)
-        int32_t sorted_prev{-1};  // prev slot in sorted chain  (-1 = end)
-        int32_t free_next{-1};    // next slot in free list     (-1 = end)
-        bool    occupied{false};
-    };
 
     SortedRingBuffer() {
         // Wire up the initial free list: 0 → 1 → … → Capacity-1 → -1
@@ -84,6 +78,18 @@ public:
         return evicted;
     }
 
+    // Print the buffer contents in sorted order (oldest → newest).
+    void print_buffer(const char* label = "") const {
+        std::cout << "[SortedRingBuffer] " << label
+                  << " size=" << size_ << "/" << Capacity
+                  << "  [";
+        for (int32_t cur = sorted_head_; cur >= 0; cur = slots_[cur].sorted_next) {
+            std::cout << slots_[cur].data.timestamp_ms;
+            if (slots_[cur].sorted_next >= 0) std::cout << ", ";
+        }
+        std::cout << "]\n";
+    }
+
     // Find and remove the element with timestamp_ms closest to `target_ts`
     // and within `tolerance` (inclusive).  Returns the element if found.
     //
@@ -93,12 +99,12 @@ public:
                                              int64_t tolerance) {
         int32_t best      = -1;
         int64_t best_diff = tolerance + 1;  // sentinel: "no valid candidate"
-
         for (int32_t cur = sorted_head_; cur >= 0;
              cur = slots_[cur].sorted_next) {
             const int64_t ts = slots_[cur].data.timestamp_ms;
-            // Sorted chain: once ts exceeds target + tolerance no further
-            // candidate is possible.
+            // Explicit absolute-difference bounds: skip frames too far behind,
+            // break once the sorted chain goes too far ahead.
+            if (ts < target_ts - tolerance) continue;
             if (ts > target_ts + tolerance) break;
             const int64_t diff = (ts >= target_ts) ? (ts - target_ts)
                                                     : (target_ts - ts);
@@ -135,6 +141,14 @@ public:
     }
 
 private:
+    struct Slot {
+        T       data;
+        int32_t sorted_next{-1};  // next slot in sorted chain  (-1 = end)
+        int32_t sorted_prev{-1};  // prev slot in sorted chain  (-1 = end)
+        int32_t free_next{-1};    // next slot in free list     (-1 = end)
+        bool    occupied{false};
+    };
+
     std::array<Slot, Capacity> slots_{};
     int32_t sorted_head_{-1};  // index of oldest (min timestamp_ms) slot
     int32_t sorted_tail_{-1};  // index of newest (max timestamp_ms) slot

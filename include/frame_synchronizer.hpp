@@ -26,8 +26,8 @@ public:
     // Maximum allowed timestamp difference (15 ms) between a left and right frame to form a pair.
     static constexpr int64_t MATCH_TOLERANCE_MS = 15;
 
-    // A frame is evicted if it lags the newest frame in the opposing buffer by 200 ms.
-    static constexpr int64_t STALE_THRESHOLD_MS = 200;
+    // A frame is evicted if it lags the newest frame in the opposing buffer by n ms.
+    static constexpr int64_t STALE_THRESHOLD_MS = 600;
 
     // `on_pair` : callback invoked (on the synchronizer's thread) for each matched pair.
     explicit FrameSynchronizer(PairCallback on_pair);

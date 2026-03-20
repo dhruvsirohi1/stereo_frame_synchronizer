@@ -1,4 +1,5 @@
 #include "aggregator.hpp"
+#include "profiler.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -85,6 +86,9 @@ void Aggregator::write_pair(const MatchedPair& pair) {
     write_image(pair.left);
     write_image(pair.right);
     ++written_count_;
+
+    const int64_t oldest_arrive = std::min(pair.left.arrive_us, pair.right.arrive_us);
+    Profiler::instance().record_e2e(pair.sequence_id, oldest_arrive, Profiler::now_us());
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 #include "camera_source.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -94,8 +95,13 @@ void CameraSource::run() {
             files.push_back(entry.path());
     }
 
+    // Un-Comment these lines to pre-sort the incoming buffer (done to check how many actual pairs there are)
+    // std::sort(files.begin(), files.end(), [](const fs::path& a, const fs::path& b) {
+    //     return parse_kv(a.stem().string()).at("utc") < parse_kv(b.stem().string()).at("utc");
+    // });
+
     std::cout << "[CameraSource-" << side_str << "] Streaming "
-              << files.size() << " frames (filesystem order)\n";
+              << files.size() << " frames (timestamp order)\n";
 
     for (const auto& filepath : files) {
         try {

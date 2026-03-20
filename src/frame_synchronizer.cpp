@@ -1,4 +1,5 @@
 #include "frame_synchronizer.hpp"
+#include "profiler.hpp"
 
 #include <iostream>
 
@@ -29,6 +30,8 @@ void FrameSynchronizer::signal_done(CameraSide /*side*/) {
 void FrameSynchronizer::run() {
     Frame frame;
     while (input_queue_.pop(frame)) {
+        frame.arrive_us = Profiler::now_us();
+        Profiler::instance().record_sync_frame(input_queue_.size());
         {
             std::lock_guard<std::mutex> lock(buffer_mutex_);
 
@@ -98,6 +101,7 @@ void FrameSynchronizer::try_match_and_evict(bool final_pass) {
         // find_and_remove_nearest walks the sorted chain and exits early once
         // right.ts > left.ts + tolerance, so no unnecessary work is done.
         const int64_t left_ts   = left_buf_.oldest_ts();
+        std::cout << "Left ts: " << left_ts << "\n";
         auto          right_opt = right_buf_.find_and_remove_nearest(left_ts, MATCH_TOLERANCE_MS);
 
         if (!right_opt) break;  // no right frame within tolerance; wait for more data
@@ -127,6 +131,12 @@ void FrameSynchronizer::try_match_and_evict(bool final_pass) {
                   << "  right=" << pair.right.timestamp_ms
                   << "  diff="  << (pair.right.timestamp_ms - pair.left.timestamp_ms) << " ms\n";
 
+        {
+            const int64_t oldest_arrive = std::max(pair.left.timestamp_ms, pair.right.timestamp_ms);
+            Profiler::instance().record_match(pair.sequence_id, oldest_arrive,
+                                             Profiler::now_us(),
+                                             left_buf_.size(), right_buf_.size());
+        }
         on_pair_(std::move(pair));
         ++matched_count_;
         // A successful match may expose the next oldest left frame, so loop.
