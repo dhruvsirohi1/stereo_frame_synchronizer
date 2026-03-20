@@ -20,19 +20,29 @@ Each arrow is a `ThreadSafeQueue<T>`. Every component runs on its own thread(s).
 |---|---|---|
 | `CameraSource` (×2) | 1 each | Reads PNGs from disk in timestamp order, pushes `Frame`s |
 | `FrameSynchronizer` | 1 | Matches left/right pairs within ±15 ms; evicts stale frames |
-| `ProcessingStage` | N (default 4) | Downsamples each matched pair to `width/2 × height/2` in parallel |
-| `Aggregator` | 1 | Reorders processed pairs by `sequence_id`; writes output PNGs |
+| `ProcessingStage` | 1 dispatcher + N strip workers | Downsamples each matched pair to `width/2 × height/2` |
+| `Aggregator` | 1 | Writes processed pairs to disk in arrival (chronological) order |
 
 ### Downsampling
-Custom 2×2 block-averaging (no `cv::resize`). Each image is split into horizontal strips processed concurrently via `std::async`. Left and right images of a pair are downsampled simultaneously.
+
+Custom 2×2 block-averaging (no `cv::resize`). Each pair is split into N horizontal strips processed in parallel by a persistent thread pool. SIMD path selected at compile time:
+
+| Macro | ISA | Output pixels / iteration |
+|---|---|---|
+| `HAVE_AVX2` | AVX2 | 16 |
+| `HAVE_SSE2` | SSE2 | 8 |
+| `HAVE_NEON` | AArch64 NEON | 8 |
+| _(none)_ | scalar | 1 |
 
 ### Synchronization policy
+
 - Match tolerance: **15 ms**
-- Stale eviction: frames discarded when they lag the newest opposing frame by **500 ms**
+- Stale eviction: frames discarded when they lag the newest opposing frame by **800 ms**
 - Best-match selection when multiple candidates are within tolerance
 
 ### Chronological output
-The synchronizer assigns a monotonic `sequence_id` to each match. The aggregator holds a `std::map` buffer and flushes pairs in `sequence_id` order.
+
+`FrameSynchronizer` always pops the oldest left frame first, emitting pairs in ascending left-timestamp order. `ProcessingStage` processes one pair at a time (strips in parallel), preserving that order. `Aggregator` writes pairs immediately as they arrive with a monotonicity guard.
 
 ---
 
@@ -51,26 +61,19 @@ matched-1755048523093+1755048523101_camera-right_width-471_height-244.png
 
 ---
 
-## Build & Run (Docker — recommended)
+## Build & Run
+
+### Docker (recommended)
 
 ```bash
-# Build
-docker build -t stereo_pipeline .
+# Quickstart — builds image and runs in one command
+./run.sh --input /path/to/Dataset-Main --output /path/to/output
 
-# Run (mount your dataset and an output directory)
-docker run --rm \
-  -v /path/to/Dataset-Main:/data/input \
-  -v /path/to/output:/data/output \
-  stereo_pipeline /data/input /data/output
-
-# Optional: override worker/strip counts
-docker run --rm \
-  -v /path/to/Dataset-Main:/data/input \
-  -v /path/to/output:/data/output \
-  stereo_pipeline /data/input /data/output 8 8
+# Optional: set number of strip-parallel workers (default: hardware_concurrency)
+./run.sh --input /path/to/Dataset-Main --output /path/to/output --workers 8
 ```
 
-## Build & Run (local)
+### Local
 
 ```bash
 # Prerequisites: cmake >= 3.16, g++ with C++17, OpenCV
@@ -88,8 +91,20 @@ Publishes downsampled stereo pairs on:
 - `/stereo/left/image_raw`  (`sensor_msgs/msg/Image`)
 - `/stereo/right/image_raw` (`sensor_msgs/msg/Image`)
 
+Includes a [Foxglove](https://foxglove.dev) WebSocket bridge for live visualization.
+
+### Docker (recommended)
+
 ```bash
-# Inside a colcon workspace
+# Builds image and runs with Foxglove bridge on port 8765
+./run.sh --ros --input /path/to/Dataset-Main --output /path/to/output
+```
+
+Then open **Foxglove Studio → Open connection → `ws://localhost:8765`** and subscribe to `/stereo/left/image_raw` and `/stereo/right/image_raw`.
+
+### Local (colcon)
+
+```bash
 cp -r bonus_a <ws>/src/stereo_publisher
 colcon build --packages-select stereo_publisher
 
@@ -97,8 +112,6 @@ ros2 run stereo_publisher stereo_publisher_node \
   --ros-args -p input_dir:=/path/to/Dataset-Main \
              -p output_dir:=/path/to/output
 ```
-
-Visualize in Foxglove Studio or RViz2 by subscribing to the topics above.
 
 ---
 
@@ -127,6 +140,6 @@ Occlusion resolved by depth buffer (nearest point wins per pixel).
 | Library | Purpose |
 |---|---|
 | OpenCV | PNG read (`imread`) / write (`imwrite`) |
-| C++17 stdlib | Threading, atomics, futures, filesystem |
+| C++17 stdlib | Threading, atomics, condition variables, filesystem |
 | ROS2 Humble (Bonus A/B) | Node, publishers, `sensor_msgs` |
 | PCL (Bonus B) | `.pcd` file loading |
