@@ -31,14 +31,9 @@ int main(int argc, char** argv) {
     const std::string output_dir = fs::path(argv[2]).is_absolute()
                                        ? argv[2]
                                        : (base / argv[2]).string();
-    const int num_workers  = (argc > 3) ? std::stoi(argv[3]) : 4; // ProcessingStage thread pool size
-    const int strip_count  = (argc > 4) ? std::stoi(argv[4]) : 4; // row-strips per image for parallel downsampling
-
     std::cout << "=== Stereo Stream Simulation ===\n"
               << "  input  : " << input_dir  << "\n"
-              << "  output : " << output_dir << "\n"
-              << "  workers: " << num_workers << "\n"
-              << "  strips : " << strip_count << "\n\n";
+              << "  output : " << output_dir << "\n\n";
 
     // --- Wire the pipeline ---------------------------------------------------
     //
@@ -52,8 +47,7 @@ int main(int argc, char** argv) {
     Aggregator aggregator(output_dir);
 
     ProcessingStage processing(
-        [&aggregator](MatchedPair pair) { aggregator.push(std::move(pair)); },
-        num_workers, strip_count);
+        [&aggregator](MatchedPair pair) { aggregator.push(std::move(pair)); });
 
     FrameSynchronizer synchronizer(
         [&processing](MatchedPair pair) { processing.push(std::move(pair)); });
