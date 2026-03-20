@@ -27,7 +27,7 @@ public:
     static constexpr int64_t MATCH_TOLERANCE_MS = 15;
 
     // A frame is evicted if it lags the newest frame in the opposing buffer by n ms.
-    static constexpr int64_t STALE_THRESHOLD_MS = 850;
+    static constexpr int64_t STALE_THRESHOLD_MS = 250;
 
     // Frames are accumulated for this many ms before a matching pass is run on the full buffer.
     static constexpr int64_t BATCH_WINDOW_MS = 50;
