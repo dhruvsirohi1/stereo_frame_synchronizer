@@ -4,13 +4,12 @@
 #include "thread_safe_queue.hpp"
 
 #include <limits>
-#include <map>
 #include <string>
 #include <thread>
 
-// Aggregator receives processed MatchedPairs (potentially out-of-order due to
-// parallel processing) and writes them to disk in strict chronological order
-// using the sequence_id assigned by the FrameSynchronizer.
+// Aggregator receives processed MatchedPairs in left-timestamp order
+// (guaranteed by FrameSynchronizer + single-pair-at-a-time ProcessingStage)
+// and writes them to disk with a monotonicity guard.
 class Aggregator {
 public:
     // `output_dir` : directory where matched output PNGs will be written (created if absent).
@@ -29,7 +28,7 @@ public:
     void join();
 
 private:
-    // Worker thread: reorders incoming pairs by sequence_id and writes them in order.
+    // Worker thread: writes pairs as they arrive (already in timestamp order).
     void run();
 
     // Write both the left and right downsampled images of a pair to output_dir_.
@@ -44,10 +43,6 @@ private:
     ThreadSafeQueue<MatchedPair>    input_queue_;      // receives pairs from ProcessingStage
     std::string                     output_dir_;        // destination directory for output files
     std::thread                     thread_;            // the worker thread
-
-    // Reordering buffer: holds pairs that arrived before their predecessors were written.
-    std::map<uint64_t, MatchedPair> pending_;
-    uint64_t                        next_expected_{0}; // next sequence_id to flush
 
     int written_count_{0};  // total stereo pairs written to disk
 

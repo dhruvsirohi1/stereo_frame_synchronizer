@@ -101,7 +101,6 @@ void FrameSynchronizer::try_match_and_evict(bool final_pass) {
         // find_and_remove_nearest walks the sorted chain and exits early once
         // right.ts > left.ts + tolerance, so no unnecessary work is done.
         const int64_t left_ts   = left_buf_.oldest_ts();
-        std::cout << "Left ts: " << left_ts << "\n";
         auto          right_opt = right_buf_.find_and_remove_nearest(left_ts, MATCH_TOLERANCE_MS);
 
         if (!right_opt) break;  // no right frame within tolerance; wait for more data

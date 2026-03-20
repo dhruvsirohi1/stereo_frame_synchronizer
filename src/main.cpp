@@ -12,17 +12,20 @@
 namespace fs = std::filesystem;
 
 // ---------------------------------------------------------------------------
-// Usage:  stereo_pipeline <input_dir> <output_dir> [num_workers] [strip_count]
+// Usage:  stereo_pipeline <input_dir> <output_dir> [num_workers]
 //
-// Defaults: num_workers=4, strip_count=4
+// num_workers: strip-parallel threads for ProcessingStage (0 = hardware_concurrency)
+// Defaults: num_workers=0
 // ---------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::cerr << "Usage: " << argv[0]
-                  << " <input_dir> <output_dir> [num_workers=4] [strip_count=4]\n";
+                  << " <input_dir> <output_dir> [num_workers=0]\n";
         return 1;
     }
+
+    const unsigned num_workers = (argc >= 4) ? static_cast<unsigned>(std::stoul(argv[3])) : 0u;
 
     const fs::path base = PROJECT_SOURCE_DIR;
     const std::string input_dir  = fs::path(argv[1]).is_absolute()
@@ -47,7 +50,8 @@ int main(int argc, char** argv) {
     Aggregator aggregator(output_dir);
 
     ProcessingStage processing(
-        [&aggregator](MatchedPair pair) { aggregator.push(std::move(pair)); });
+        [&aggregator](MatchedPair pair) { aggregator.push(std::move(pair)); },
+        num_workers);
 
     FrameSynchronizer synchronizer(
         [&processing](MatchedPair pair) { processing.push(std::move(pair)); });

@@ -95,25 +95,13 @@ void Aggregator::write_pair(const MatchedPair& pair) {
 // Worker thread
 // ---------------------------------------------------------------------------
 
-// Pairs arrive potentially out of order (parallel processing). Hold them in a
-// map keyed by sequence_id (0, 1, 2, ...) and flush any consecutive run that
-// starts at next_expected_.
+// Pairs arrive in left-timestamp order: FrameSynchronizer always pops
+// left_buf_.oldest_ts() first, and ProcessingStage preserves that order
+// (one pair fully completes before the next starts).  No reordering needed.
 void Aggregator::run() {
     MatchedPair pair;
-    while (input_queue_.pop(pair)) {
-        pending_[pair.sequence_id] = std::move(pair);
-
-        while (pending_.count(next_expected_)) {
-            write_pair(pending_.at(next_expected_));
-            pending_.erase(next_expected_);
-            ++next_expected_;
-        }
-    }
-
-    // Drain anything left after queue closes (handles clean shutdown).
-    for (const auto& [seq, p] : pending_)
-        write_pair(p);
-    pending_.clear();
+    while (input_queue_.pop(pair))
+        write_pair(pair);
 
     std::cout << "[Aggregator] Done — wrote " << written_count_ << " stereo pairs\n";
 }
