@@ -49,7 +49,7 @@ static MatchedPair process_one(MatchedPair pair,
             std::lock_guard<std::mutex> lock(mtx);
             result = std::move(p);
         },
-        num_workers, strip_count);
+        num_workers);
 
     stage.start();
     stage.push(std::move(pair));
@@ -213,7 +213,7 @@ TEST(ProcessingStage, AllPairsForwardedToOutput) {
     std::atomic<int> count{0};
 
     ProcessingStage stage(
-        [&](MatchedPair) { ++count; }, 4, 4);
+        [&](MatchedPair) { ++count; }, 4);
 
     stage.start();
     for (int i = 0; i < N; ++i)
@@ -229,7 +229,7 @@ TEST(ProcessingStage, CloseAndJoinFlushesAllInFlight) {
     constexpr int N = 20;
     std::atomic<int> count{0};
 
-    ProcessingStage stage([&](MatchedPair) { ++count; }, 4, 4);
+    ProcessingStage stage([&](MatchedPair) { ++count; }, 4);
     stage.start();
     for (int i = 0; i < N; ++i)
         stage.push(make_pair(static_cast<uint64_t>(i), 64, 64));

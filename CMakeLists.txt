@@ -66,26 +66,6 @@ target_compile_definitions(stereo_pipeline PRIVATE
 )
 
 # ---------------------------------------------------------------------------
-# Performance benchmark (always built — no external dependencies)
-# ---------------------------------------------------------------------------
-add_executable(bench_pipeline
-    tests/bench_pipeline.cpp
-    src/frame_synchronizer.cpp
-    src/processing_stage.cpp
-)
-
-target_include_directories(bench_pipeline PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-
-target_link_libraries(bench_pipeline PRIVATE Threads::Threads)
-
-# -O3 for the benchmark to match realistic production performance
-target_compile_options(bench_pipeline PRIVATE -Wall -Wextra -O3 ${SIMD_FLAGS})
-
-target_compile_definitions(bench_pipeline PRIVATE ${SIMD_DEFINITION})
-
-# ---------------------------------------------------------------------------
 # Tests — GTest fetched automatically so Docker builds need no extra packages
 # ---------------------------------------------------------------------------
 include(FetchContent)

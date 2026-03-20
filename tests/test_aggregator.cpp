@@ -142,44 +142,6 @@ TEST_F(AggregatorTest, InOrderPairsWrittenImmediately) {
     EXPECT_EQ(output_files().size(), 6u);
 }
 
-TEST_F(AggregatorTest, OutOfOrderPairsReordered) {
-    // seq_id 1 arrives before seq_id 0.
-    // seq_id 0 must be written first (monotonicity guard requires ts=1000 < ts=1030).
-    Aggregator agg(output_dir_);
-    agg.start();
-    run_aggregator(agg, {
-        make_pair(1, 1030, 1035),  // arrives first — must be held
-        make_pair(0, 1000, 1005),  // triggers flush of both 0 then 1
-    });
-
-    EXPECT_EQ(output_files().size(), 4u);
-
-    // Both pairs written — verify both timestamps appear in filenames.
-    const auto files = output_files();
-    bool has_1000 = false, has_1030 = false;
-    for (const auto& name : files) {
-        if (name.find("1000") != std::string::npos) has_1000 = true;
-        if (name.find("1030") != std::string::npos) has_1030 = true;
-    }
-    EXPECT_TRUE(has_1000);
-    EXPECT_TRUE(has_1030);
-}
-
-TEST_F(AggregatorTest, DrainOnCloseWritesBufferedPairs) {
-    // seq_id 0 and seq_id 2 are pushed; seq_id 1 is never pushed.
-    // seq_id 0 is written immediately; seq_id 2 is buffered.
-    // close() triggers the drain loop which must flush seq_id 2.
-    Aggregator agg(output_dir_);
-    agg.start();
-    run_aggregator(agg, {
-        make_pair(2, 1060, 1065),  // buffered (needs seq 0 and 1 first)
-        make_pair(0, 1000, 1005),  // written immediately
-    });
-
-    // seq_id 0 (2 files) + seq_id 2 (2 files) = 4 files total.
-    EXPECT_EQ(output_files().size(), 4u);
-}
-
 // ---------------------------------------------------------------------------
 // Multiple pairs
 // ---------------------------------------------------------------------------

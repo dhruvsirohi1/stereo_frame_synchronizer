@@ -28,35 +28,50 @@ void FrameSynchronizer::signal_done(CameraSide /*side*/) {
 // ---------------------------------------------------------------------------
 
 void FrameSynchronizer::run() {
+    using clock = std::chrono::steady_clock;
     Frame frame;
-    while (input_queue_.pop(frame)) {
-        frame.arrive_us = Profiler::now_us();
-        Profiler::instance().record_sync_frame(input_queue_.size());
-        {
-            std::lock_guard<std::mutex> lock(buffer_mutex_);
 
-            // Staleness check: discard frames that are more than STALE_THRESHOLD_MS
-            // older than the newest frame already in the opposing buffer.
-            // This bounds buffer growth and prevents stale frames from blocking matches.
-            auto& own_buf      = (frame.side == CameraSide::LEFT) ? left_buf_  : right_buf_;
-            auto& opposing_buf = (frame.side == CameraSide::LEFT) ? right_buf_ : left_buf_;
+    for (;;) {
+        const auto deadline = clock::now() + std::chrono::milliseconds(BATCH_WINDOW_MS);
 
-            if (!opposing_buf.empty() &&
-                frame.timestamp_ms < opposing_buf.newest_ts() - STALE_THRESHOLD_MS) {
-                std::cout << "[FrameSynchronizer] Discard stale "
-                          << (frame.side == CameraSide::LEFT ? "left" : "right")
-                          << " ts=" << frame.timestamp_ms
-                          << " (opposing newest=" << opposing_buf.newest_ts() << ")\n";
-                ++discarded_count_;
-                continue;
+        // --- Accumulate phase: drain the queue until the batch window expires ---
+        for (;;) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - clock::now());
+            if (remaining.count() <= 0) break;
+            if (!input_queue_.try_pop(frame, remaining)) break;
+
+            frame.arrive_us = Profiler::now_us();
+            Profiler::instance().record_sync_frame(input_queue_.size());
+
+            {
+                std::lock_guard<std::mutex> lock(buffer_mutex_);
+
+                auto& own_buf      = (frame.side == CameraSide::LEFT) ? left_buf_  : right_buf_;
+                auto& opposing_buf = (frame.side == CameraSide::LEFT) ? right_buf_ : left_buf_;
+
+                if (!opposing_buf.empty() &&
+                    frame.timestamp_ms < opposing_buf.newest_ts() - STALE_THRESHOLD_MS) {
+                    std::cout << "[FrameSynchronizer] Discard stale "
+                              << (frame.side == CameraSide::LEFT ? "left" : "right")
+                              << " ts=" << frame.timestamp_ms
+                              << " (opposing newest=" << opposing_buf.newest_ts() << ")\n";
+                    ++discarded_count_;
+                    continue;
+                }
+
+                own_buf.insert(std::move(frame));
             }
-
-            own_buf.insert(std::move(frame));
         }
+
+        // --- Match phase: process everything accumulated in both buffers ---
         try_match_and_evict(/*final_pass=*/false);
+
+        // Exit once both cameras are done and all queued frames are consumed.
+        if (input_queue_.is_closed() && input_queue_.size() == 0) break;
     }
 
-    // Both cameras are done: evict any provably unmatchable frames, then drain.
+    // Both cameras are done: evict any provably unmatchable frames.
     try_match_and_evict(/*final_pass=*/true);
 
     std::cout << "[FrameSynchronizer] Done — matched: " << matched_count_
